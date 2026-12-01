@@ -82,8 +82,15 @@ if [ -n "$PACKAGE_NAME" ]; then
   total_end_time=$(date +%s)
   total_duration=$((total_end_time - total_start_time))
   log info "Finished initializing all FHIR packages in ${total_duration}s."
+elif [ -n "$LOCAL_RUNTIME_PACKAGE" ]; then
+  log info "Initializing FHIR package from local runtime archive: $LOCAL_RUNTIME_PACKAGE"
+  if ! LOCAL_RUNTIME_PACKAGE="$LOCAL_RUNTIME_PACKAGE" TARGET_DIR="$TARGET_DIR" /usr/local/bin/init_snapshot_package.sh; then
+    log error "Error initializing local runtime package: $LOCAL_RUNTIME_PACKAGE"
+    exit 1
+  fi
+  log info "Finished initializing local runtime package."
 else
-  log warn "Skipping FHIR package initialization. Parameter PACKAGE_NAME missing."
+  log warn "Skipping FHIR package initialization. Parameter PACKAGE_NAME/LOCAL_RUNTIME_PACKAGE missing."
 fi
 
 if [ "$MICROSERVICE_MODE" = "true" ]; then

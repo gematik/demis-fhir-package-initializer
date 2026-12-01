@@ -63,6 +63,11 @@ If `PACKAGE_NAME` is configured, the entrypoint initializes the configured FHIR 
 application. If `PACKAGE_NAME` is not set, FHIR package initialization is skipped and the Java application starts
 directly.
 
+Alternatively, `LOCAL_RUNTIME_PACKAGE` can be set to the path of a local, already-complete FHIR package archive
+(`.tgz`). In this mode, the registry download is skipped entirely: the archive is extracted and its resources are
+organized directly, without resolving or loading its dependencies. This mode is mutually exclusive with
+`PACKAGE_NAME`/`PACKAGE_VERSIONS` and `<DOMAIN_PREFIX>_ADDITIONAL_FHIR_PACKAGES`.
+
 ### Parameters
 
 **FHIR package initialization**
@@ -70,11 +75,16 @@ directly.
 - `PACKAGE_NAME`: Name of the FHIR package to be downloaded (e.g., `hl7.fhir.r4.core`).
 - `PACKAGE_VERSIONS`: Comma-separated list of versions to be downloaded (e.g., `4.0.1,4.0.2`). The entrypoint
   initializes each version, in parallel when multiple are provided.
+- `LOCAL_RUNTIME_PACKAGE`: Path to a local, already-complete FHIR package archive (`.tgz`) to use instead of
+  downloading from the registry. Its dependencies, if any, are not loaded. Mutually exclusive with `PACKAGE_NAME`/
+  `PACKAGE_VERSIONS` and `<DOMAIN_PREFIX>_ADDITIONAL_FHIR_PACKAGES`. Resources are extracted directly into
+  `TARGET_DIR/Fhir` (no version subfolder, since only a single, already-resolved package is loaded).
 
 **Optional**
 
 - `TARGET_DIR`: Directory where the FHIR package will be extracted. Default is `/tmp/fhir-profiles`. Creates directory
-  with version name and subfolder `Fhir` (e.g., `/tmp/fhir-profiles/4.0.1/Fhir`).
+  with version name and subfolder `Fhir` (e.g., `/tmp/fhir-profiles/4.0.1/Fhir`). When `LOCAL_RUNTIME_PACKAGE` is
+  used, no version subfolder is created (e.g., `/tmp/fhir-profiles/Fhir`).
 - `CONFIG_OPTION_PACKAGE_REGISTRY_URL`: URL of the FHIR package registry. Default is
   `http://package-registry.demis.svc.cluster.local`.
 - `CONFIG_OPTION_PACKAGE_REGISTRY_PORT`: Port of the FHIR package registry. Default is `8080`.
@@ -116,6 +126,9 @@ Covered scenarios include:
 - failing fast when more than one `*_ADDITIONAL_FHIR_PACKAGES` env var is set
 - failing fast when `*_ADDITIONAL_FHIR_PACKAGES` is combined with multiple `PACKAGE_VERSIONS` (entrypoint-level check)
 - `.data-ready` creation on success and temporary-directory cleanup on success/failure
+- local runtime package loading via `LOCAL_RUNTIME_PACKAGE` without any registry download, ignoring its dependencies
+- failing fast when `LOCAL_RUNTIME_PACKAGE` is combined with `PACKAGE_NAME`/`PACKAGE_VERSION(S)`
+- failing fast when `LOCAL_RUNTIME_PACKAGE` points to a non-existent file
 
 Run tests directly in a local Unix-like shell from the repository root:
 

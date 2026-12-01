@@ -2,6 +2,9 @@
 
 # Release notes FHIR Package Initializer
 
+## Release 1.4.0
+- added support for using a local `.tgz` archive as root package via `LOCAL_RUNTIME_PACKAGE`, bypassing the registry download
+
 ## Release 1.3.3
 - upgraded base image to gematik1/osadl-alpine-openjdk25-jre:1.1.4
 

@@ -5,7 +5,13 @@
 # all resource files into a shared Fhir/ directory, sorted by resource type.
 # Dependencies are only loaded if CONFIG_DEPENDENCY_LOADING_ENABLED is set to "true".
 #
-# Required env vars: PACKAGE_NAME, PACKAGE_VERSION
+# Alternatively, if LOCAL_RUNTIME_PACKAGE is set, the registry download is
+# skipped entirely: the given local .tgz archive is used directly as an
+# already-complete package (its dependencies, if any, are not loaded). This
+# mode is mutually exclusive with PACKAGE_NAME/PACKAGE_VERSION and
+# <DOMAIN_PREFIX>_ADDITIONAL_FHIR_PACKAGES.
+#
+# Required env vars: either (PACKAGE_NAME, PACKAGE_VERSION) or LOCAL_RUNTIME_PACKAGE
 # Optional env vars: TARGET_DIR, CONFIG_OPTION_PACKAGE_REGISTRY_URL,
 #                     CONFIG_OPTION_PACKAGE_REGISTRY_PORT,
 #                     CONFIG_DEPENDENCY_LOADING_ENABLED (default false),
@@ -81,6 +87,14 @@ read_dependencies() {
 # collision is logged as a warning.
 merge_resources_into_fhir_dir() {
   local src_dir="$1" file filename target base suffix candidate
+  if [ ! -d "$src_dir" ]; then
+    log error "Expected package directory not found: $src_dir."
+    return 1
+  fi
+  if ! jq empty "$src_dir/package.json" >/dev/null 2>&1; then
+    log error "Missing or invalid package.json in $src_dir."
+    return 1
+  fi
   for file in "$src_dir"/*.json; do
     [ -f "$file" ] || continue
     filename=$(basename "$file")
@@ -268,6 +282,33 @@ load_package() {
   return 0
 }
 
+# Extracts a local, already-complete "runtime package" archive (no registry
+# download) and merges its resources into the shared Fhir directory.
+# Dependencies declared in its package.json are intentionally NOT loaded:
+# a runtime package is expected to already contain everything it needs, and
+# this root archive is - by definition - processed exactly once, so none of
+# load_package()'s visited/conflict bookkeeping applies here.
+load_local_root_package() {
+  local archive="$1" label pkg_dir
+  label="local runtime package ($archive)"
+  log info "Loading $label"
+  pkg_dir="$WORK_DIR/local-runtime-package"
+  mkdir -p "$pkg_dir" || return 1
+
+  if ! extract_tarball "$archive" "$pkg_dir" "$label"; then
+    rm -rf "$pkg_dir"
+    return 1
+  fi
+
+  if ! merge_resources_into_fhir_dir "$pkg_dir/package"; then
+    rm -rf "$pkg_dir"
+    return 1
+  fi
+  rm -rf "$pkg_dir"
+
+  return 0
+}
+
 
 # ---------------------------------------------------------------------------
 # Organizing downloaded resources into the Fhir/ directory structure
@@ -334,67 +375,117 @@ organize_structure_definitions_by_type() {
 # Main
 # ---------------------------------------------------------------------------
 
-if [ -z "$PACKAGE_NAME" ] || [ -z "$PACKAGE_VERSION" ]; then
-  log error "PACKAGE_NAME and PACKAGE_VERSION must be set."
-  exit 1
-fi
+if [ -n "$LOCAL_RUNTIME_PACKAGE" ]; then
+  # Local runtime package mode: a single, already-complete package archive is
+  # used directly, bypassing the registry entirely. Mutually exclusive with
+  # the registry mode's env vars.
+  if [ -n "$PACKAGE_NAME" ] || [ -n "$PACKAGE_VERSION" ] || [ -n "$PACKAGE_VERSIONS" ]; then
+    log error "LOCAL_RUNTIME_PACKAGE cannot be combined with PACKAGE_NAME/PACKAGE_VERSION/PACKAGE_VERSIONS."
+    exit 1
+  fi
+  if env | grep -q '_ADDITIONAL_FHIR_PACKAGES='; then
+    log error "LOCAL_RUNTIME_PACKAGE cannot be combined with any *_ADDITIONAL_FHIR_PACKAGES env var."
+    exit 1
+  fi
+  if [ ! -f "$LOCAL_RUNTIME_PACKAGE" ]; then
+    log error "LOCAL_RUNTIME_PACKAGE file not found: $LOCAL_RUNTIME_PACKAGE."
+    exit 1
+  fi
 
-TARGET_DIR="${TARGET_DIR:-/tmp/fhir-profiles}/$PACKAGE_VERSION"
-CONFIG_OPTION_PACKAGE_REGISTRY_URL="${CONFIG_OPTION_PACKAGE_REGISTRY_URL:-http://package-registry.demis.svc.cluster.local}"
-CONFIG_OPTION_PACKAGE_REGISTRY_PORT="${CONFIG_OPTION_PACKAGE_REGISTRY_PORT:-8080}"
-CONFIG_DEPENDENCY_LOADING_ENABLED="${CONFIG_DEPENDENCY_LOADING_ENABLED:-false}"
-DEPENDENCY_EXCLUSION="${DEPENDENCY_EXCLUSION:-}"
-ADDITIONAL_FHIR_PACKAGES=""
-if ! ADDITIONAL_PACKAGES_VAR_NAME="$(resolve_additional_packages_var_name)"; then
-  log error "Expected only one *_ADDITIONAL_FHIR_PACKAGES env var."
-  exit 1
-fi
-if [ -n "$ADDITIONAL_PACKAGES_VAR_NAME" ]; then
-  eval "ADDITIONAL_FHIR_PACKAGES=\${$ADDITIONAL_PACKAGES_VAR_NAME:-}"
-fi
+  # No version subfolder: a local runtime package is a single, already
+  # complete package, not one of several versions loaded side by side.
+  TARGET_DIR="${TARGET_DIR:-/tmp/fhir-profiles}"
+  FHIR_DIR="$TARGET_DIR/Fhir"
+  WORK_DIR="$TARGET_DIR/.work"
 
-FHIR_DIR="$TARGET_DIR/Fhir"
-WORK_DIR="$TARGET_DIR/.work"
-VISITED_DIR="$TARGET_DIR/.visited"
-PROCESSED_BY_NAME_DIR="$TARGET_DIR/.processed-by-name"
-MAX_TOTAL_SECONDS="${MAX_TOTAL_SECONDS:-30}"
-MAX_DELAY="${MAX_DELAY:-5}"
+  if ! mkdir -p "$FHIR_DIR" "$WORK_DIR"; then
+    log error "Could not create required directories."
+    exit 1
+  fi
 
-if ! mkdir -p "$FHIR_DIR" "$WORK_DIR" "$VISITED_DIR" "$PROCESSED_BY_NAME_DIR"; then
-  log error "Could not create required directories."
-  exit 1
-fi
-total_start_time=$(date +%s)
-if ! load_package "$PACKAGE_NAME" "$PACKAGE_VERSION"; then
-  log error "Package initialization failed for $PACKAGE_NAME@$PACKAGE_VERSION."
-  rm -rf "$FHIR_DIR" "$WORK_DIR" "$VISITED_DIR" "$PROCESSED_BY_NAME_DIR"
-  rm -f "$TARGET_DIR/.data-ready"
-  exit 1
-fi
+  if ! load_local_root_package "$LOCAL_RUNTIME_PACKAGE"; then
+    log error "Package initialization failed for local runtime package $LOCAL_RUNTIME_PACKAGE."
+    rm -rf "$FHIR_DIR" "$WORK_DIR"
+    rm -f "$TARGET_DIR/.data-ready"
+    exit 1
+  fi
+  rm -rf "$WORK_DIR"
 
-if [ -n "$ADDITIONAL_FHIR_PACKAGES" ]; then
-  log info "Loading additional packages from $ADDITIONAL_PACKAGES_VAR_NAME=$ADDITIONAL_FHIR_PACKAGES."
-  if ! load_additional_packages "$ADDITIONAL_FHIR_PACKAGES"; then
-    log error "Package initialization failed for additional packages in $ADDITIONAL_PACKAGES_VAR_NAME."
+  log info "Loaded local runtime package $LOCAL_RUNTIME_PACKAGE (dependencies ignored)."
+else
+  if [ -z "$PACKAGE_NAME" ] || [ -z "$PACKAGE_VERSION" ]; then
+    log error "PACKAGE_NAME and PACKAGE_VERSION must be set."
+    exit 1
+  fi
+
+  TARGET_DIR="${TARGET_DIR:-/tmp/fhir-profiles}/$PACKAGE_VERSION"
+  CONFIG_OPTION_PACKAGE_REGISTRY_URL="${CONFIG_OPTION_PACKAGE_REGISTRY_URL:-http://package-registry.demis.svc.cluster.local}"
+  CONFIG_OPTION_PACKAGE_REGISTRY_PORT="${CONFIG_OPTION_PACKAGE_REGISTRY_PORT:-8080}"
+  CONFIG_DEPENDENCY_LOADING_ENABLED="${CONFIG_DEPENDENCY_LOADING_ENABLED:-false}"
+  DEPENDENCY_EXCLUSION="${DEPENDENCY_EXCLUSION:-}"
+  ADDITIONAL_FHIR_PACKAGES=""
+  if ! ADDITIONAL_PACKAGES_VAR_NAME="$(resolve_additional_packages_var_name)"; then
+    log error "Expected only one *_ADDITIONAL_FHIR_PACKAGES env var."
+    exit 1
+  fi
+  if [ -n "$ADDITIONAL_PACKAGES_VAR_NAME" ]; then
+    eval "ADDITIONAL_FHIR_PACKAGES=\${$ADDITIONAL_PACKAGES_VAR_NAME:-}"
+  fi
+
+  FHIR_DIR="$TARGET_DIR/Fhir"
+  WORK_DIR="$TARGET_DIR/.work"
+  VISITED_DIR="$TARGET_DIR/.visited"
+  PROCESSED_BY_NAME_DIR="$TARGET_DIR/.processed-by-name"
+  MAX_TOTAL_SECONDS="${MAX_TOTAL_SECONDS:-30}"
+  MAX_DELAY="${MAX_DELAY:-5}"
+
+  if ! mkdir -p "$FHIR_DIR" "$WORK_DIR" "$VISITED_DIR" "$PROCESSED_BY_NAME_DIR"; then
+    log error "Could not create required directories."
+    exit 1
+  fi
+  total_start_time=$(date +%s)
+  if ! load_package "$PACKAGE_NAME" "$PACKAGE_VERSION"; then
+    log error "Package initialization failed for $PACKAGE_NAME@$PACKAGE_VERSION."
     rm -rf "$FHIR_DIR" "$WORK_DIR" "$VISITED_DIR" "$PROCESSED_BY_NAME_DIR"
     rm -f "$TARGET_DIR/.data-ready"
     exit 1
   fi
+
+  if [ -n "$ADDITIONAL_FHIR_PACKAGES" ]; then
+    log info "Loading additional packages from $ADDITIONAL_PACKAGES_VAR_NAME=$ADDITIONAL_FHIR_PACKAGES."
+    if ! load_additional_packages "$ADDITIONAL_FHIR_PACKAGES"; then
+      log error "Package initialization failed for additional packages in $ADDITIONAL_PACKAGES_VAR_NAME."
+      rm -rf "$FHIR_DIR" "$WORK_DIR" "$VISITED_DIR" "$PROCESSED_BY_NAME_DIR"
+      rm -f "$TARGET_DIR/.data-ready"
+      exit 1
+    fi
+  fi
+
+  rm -rf "$WORK_DIR" "$VISITED_DIR" "$PROCESSED_BY_NAME_DIR"
+
+  if [ "$CONFIG_DEPENDENCY_LOADING_ENABLED" = "true" ]; then
+    dependency_log_suffix="and all dependencies"
+  else
+    dependency_log_suffix="(dependencies ignored)"
+  fi
+
+  log info "Loaded package $PACKAGE_NAME@$PACKAGE_VERSION $dependency_log_suffix in $(( $(date +%s) - total_start_time )) s."
 fi
-
-rm -rf "$WORK_DIR" "$VISITED_DIR" "$PROCESSED_BY_NAME_DIR"
-
-if [ "$CONFIG_DEPENDENCY_LOADING_ENABLED" = "true" ]; then
-  dependency_log_suffix="and all dependencies"
-else
-  dependency_log_suffix="(dependencies ignored)"
-fi
-
-log info "Loaded package $PACKAGE_NAME@$PACKAGE_VERSION $dependency_log_suffix in $(( $(date +%s) - total_start_time )) s."
 
 WORKERS=$(detect_worker_count)
-organize_named_resources
-organize_structure_definitions_by_type
+if ! organize_named_resources; then
+  log error "Failed to organize named resources into $FHIR_DIR."
+  rm -rf "$FHIR_DIR"
+  rm -f "$TARGET_DIR/.data-ready"
+  exit 1
+fi
+
+if ! organize_structure_definitions_by_type; then
+  log error "Failed to organize StructureDefinition resources by type in $FHIR_DIR."
+  rm -rf "$FHIR_DIR"
+  rm -f "$TARGET_DIR/.data-ready"
+  exit 1
+fi
 
 touch "$TARGET_DIR/.data-ready"
 log info "Done."
