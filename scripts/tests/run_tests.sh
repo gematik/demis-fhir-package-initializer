@@ -208,6 +208,31 @@ publish_broken_package() {
   rm -rf "$build_dir"
 }
 
+# Builds a package tarball on local disk, without publishing it to the fake
+# registry, for testing LOCAL_RUNTIME_PACKAGE handling.
+# $1=name $2=version $3=dependencies (raw JSON object, e.g. '{"dep":"1.0.0"}')
+# $4=resource type used for the one FHIR resource this package contains
+# (e.g. "Patient"); pass "" to build a package with no resources.
+# Echoes the path to the built .tgz.
+build_local_runtime_package_tgz() {
+  name="$1" version="$2" dependencies="$3" resource_type="$4"
+  build_dir=$(mktemp -d)
+  pkg_dir="$build_dir/package"
+  mkdir -p "$pkg_dir"
+
+  printf '{"name":"%s","version":"%s","dependencies":%s}\n' \
+    "$name" "$version" "$dependencies" >"$pkg_dir/package.json"
+
+  if [ -n "$resource_type" ]; then
+    printf '{"resourceType":"%s"}\n' "$resource_type" \
+      >"$pkg_dir/$resource_type-$name.json"
+  fi
+
+  tarball="$build_dir/$name-$version.tgz"
+  (cd "$build_dir" && tar -czf "$tarball" package)
+  printf '%s' "$tarball"
+}
+
 # -----------------------------------------------------------------------
 # Runs the script under test against the fake registry.
 # $1=package name $2=package version $3=target dir
@@ -251,6 +276,30 @@ run_init_script() {
 }
 
 # -----------------------------------------------------------------------
+# Runs the script under test in LOCAL_RUNTIME_PACKAGE mode (no registry
+# interaction expected for the package itself).
+# $1=path to local .tgz $2=target dir
+# $3=CONFIG_DEPENDENCY_LOADING_ENABLED (optional, defaults to "true")
+# $4=extra env var assignment, e.g. "PACKAGE_NAME=root" (optional, for
+#    exercising mutual-exclusivity failure cases)
+# Sets RUN_EXIT_CODE as a side effect.
+# -----------------------------------------------------------------------
+
+run_init_script_with_local_runtime_package() {
+  local_runtime_package="$1" target_dir="$2" dependency_loading_enabled="${3:-true}" extra_env="${4:-}"
+  env $extra_env \
+    LOCAL_RUNTIME_PACKAGE="$local_runtime_package" \
+    TARGET_DIR="$target_dir" \
+    CONFIG_OPTION_PACKAGE_REGISTRY_URL="http://127.0.0.1" \
+    CONFIG_OPTION_PACKAGE_REGISTRY_PORT="$REGISTRY_PORT" \
+    CONFIG_DEPENDENCY_LOADING_ENABLED="$dependency_loading_enabled" \
+    MAX_TOTAL_SECONDS="$TEST_MAX_TOTAL_SECONDS" \
+    MAX_DELAY="$TEST_MAX_DELAY" \
+    sh "$SCRIPT_UNDER_TEST" >"$target_dir.log" 2>&1
+  RUN_EXIT_CODE=$?
+}
+
+# -----------------------------------------------------------------------
 # Test cases
 # -----------------------------------------------------------------------
 
@@ -273,6 +322,27 @@ test_simple_package_without_dependencies() {
     "temporary loaded-package markers are cleaned up"
   assert_not_exists "$version_dir/.processed-by-name" \
     "temporary package-version map is cleaned up"
+  rm -rf "$target_dir" "$target_dir.log"
+}
+
+test_sort_step_failure_fails_script_and_removes_data_ready() {
+  echo "test_sort_step_failure_fails_script_and_removes_data_ready"
+  publish_package "simple" "1.0.0" "{}" "Patient"
+
+  target_dir=$(mktemp -d)
+  version_dir="$target_dir/1.0.0"
+  # Pre-create a plain file where the sorting step needs to create the
+  # Fhir/Patient/ directory, so "mkdir -p" (and thus the sorting step) fails.
+  mkdir -p "$version_dir/Fhir"
+  touch "$version_dir/Fhir/Patient"
+  run_init_script "simple" "1.0.0" "$target_dir"
+
+  assert_equals 1 "$RUN_EXIT_CODE" \
+    "script fails when a resource cannot be sorted into its Fhir/ subdirectory"
+  assert_file_contains "$target_dir.log" "Failed to organize named resources" \
+    "sort failure is logged"
+  assert_not_exists "$version_dir/.data-ready" \
+    "ready signal file is not created on failure"
   rm -rf "$target_dir" "$target_dir.log"
 }
 
@@ -606,6 +676,135 @@ test_multiple_additional_package_env_vars_fail() {
   rm -rf "$target_dir" "$target_dir.log"
 }
 
+test_local_runtime_package_is_loaded_without_registry_download() {
+  echo "test_local_runtime_package_is_loaded_without_registry_download"
+  local_tgz=$(build_local_runtime_package_tgz "localroot" "1.0.0" "{}" "Patient")
+
+  target_dir=$(mktemp -d)
+  run_init_script_with_local_runtime_package "$local_tgz" "$target_dir"
+
+  assert_equals 0 "$RUN_EXIT_CODE" "script succeeds for a local runtime package"
+  assert_file_exists "$target_dir/Fhir/Patient/Patient-localroot.json" \
+    "resource from the local runtime package is placed in Fhir/Patient/ (no version subfolder)"
+  assert_file_exists "$target_dir/.data-ready" \
+    "ready signal file is created"
+  assert_not_exists "$target_dir/.work" \
+    "temporary work directory is cleaned up"
+  rm -rf "$target_dir" "$target_dir.log" "$(dirname "$local_tgz")"
+}
+
+test_local_runtime_package_dependencies_are_ignored() {
+  echo "test_local_runtime_package_dependencies_are_ignored"
+  local_tgz=$(build_local_runtime_package_tgz "localroot" "1.0.0" '{"dep":"1.0.0"}' "Patient")
+
+  target_dir=$(mktemp -d)
+  run_init_script_with_local_runtime_package "$local_tgz" "$target_dir" "true"
+
+  assert_equals 0 "$RUN_EXIT_CODE" \
+    "script succeeds even though the local runtime package declares a dependency"
+  assert_file_exists "$target_dir/Fhir/Patient/Patient-localroot.json" \
+    "resource from the local runtime package itself is merged"
+  assert_not_exists "$target_dir/Fhir/Observation" \
+    "declared dependency is not loaded, even with CONFIG_DEPENDENCY_LOADING_ENABLED=true"
+  rm -rf "$target_dir" "$target_dir.log" "$(dirname "$local_tgz")"
+}
+
+test_local_runtime_package_combined_with_package_name_fails() {
+  echo "test_local_runtime_package_combined_with_package_name_fails"
+  local_tgz=$(build_local_runtime_package_tgz "localroot" "1.0.0" "{}" "Patient")
+
+  target_dir=$(mktemp -d)
+  run_init_script_with_local_runtime_package "$local_tgz" "$target_dir" "true" \
+    "PACKAGE_NAME=root"
+
+  assert_equals 1 "$RUN_EXIT_CODE" \
+    "script fails when LOCAL_RUNTIME_PACKAGE is combined with PACKAGE_NAME"
+  assert_file_contains "$target_dir.log" "LOCAL_RUNTIME_PACKAGE cannot be combined with PACKAGE_NAME/PACKAGE_VERSION/PACKAGE_VERSIONS." \
+    "mutual-exclusivity error is logged"
+  rm -rf "$target_dir" "$target_dir.log" "$(dirname "$local_tgz")"
+}
+
+test_local_runtime_package_combined_with_package_version_fails() {
+  echo "test_local_runtime_package_combined_with_package_version_fails"
+  local_tgz=$(build_local_runtime_package_tgz "localroot" "1.0.0" "{}" "Patient")
+
+  target_dir=$(mktemp -d)
+  run_init_script_with_local_runtime_package "$local_tgz" "$target_dir" "true" \
+    "PACKAGE_VERSION=1.0.0"
+
+  assert_equals 1 "$RUN_EXIT_CODE" \
+    "script fails when LOCAL_RUNTIME_PACKAGE is combined with PACKAGE_VERSION"
+  assert_file_contains "$target_dir.log" "LOCAL_RUNTIME_PACKAGE cannot be combined with PACKAGE_NAME/PACKAGE_VERSION/PACKAGE_VERSIONS." \
+    "mutual-exclusivity error is logged"
+  rm -rf "$target_dir" "$target_dir.log" "$(dirname "$local_tgz")"
+}
+
+test_local_runtime_package_combined_with_package_versions_fails() {
+  echo "test_local_runtime_package_combined_with_package_versions_fails"
+  local_tgz=$(build_local_runtime_package_tgz "localroot" "1.0.0" "{}" "Patient")
+
+  target_dir=$(mktemp -d)
+  run_init_script_with_local_runtime_package "$local_tgz" "$target_dir" "true" \
+    "PACKAGE_VERSIONS=1.0.0,2.0.0"
+
+  assert_equals 1 "$RUN_EXIT_CODE" \
+    "script fails when LOCAL_RUNTIME_PACKAGE is combined with PACKAGE_VERSIONS"
+  assert_file_contains "$target_dir.log" "LOCAL_RUNTIME_PACKAGE cannot be combined with PACKAGE_NAME/PACKAGE_VERSION/PACKAGE_VERSIONS." \
+    "mutual-exclusivity error is logged"
+  rm -rf "$target_dir" "$target_dir.log" "$(dirname "$local_tgz")"
+}
+
+test_local_runtime_package_combined_with_additional_packages_fails() {
+  echo "test_local_runtime_package_combined_with_additional_packages_fails"
+  local_tgz=$(build_local_runtime_package_tgz "localroot" "1.0.0" "{}" "Patient")
+
+  target_dir=$(mktemp -d)
+  run_init_script_with_local_runtime_package "$local_tgz" "$target_dir" "true" \
+    "FIRST_ADDITIONAL_FHIR_PACKAGES=bar@1.2.3 SECOND_ADDITIONAL_FHIR_PACKAGES=kee@2.0.0"
+
+  assert_equals 1 "$RUN_EXIT_CODE" \
+    "script fails when LOCAL_RUNTIME_PACKAGE is combined with additional packages"
+  assert_file_contains "$target_dir.log" "LOCAL_RUNTIME_PACKAGE cannot be combined with any *_ADDITIONAL_FHIR_PACKAGES env var." \
+    "mutual-exclusivity error is logged"
+  rm -rf "$target_dir" "$target_dir.log" "$(dirname "$local_tgz")"
+}
+
+test_local_runtime_package_missing_file_fails() {
+  echo "test_local_runtime_package_missing_file_fails"
+
+  target_dir=$(mktemp -d)
+  run_init_script_with_local_runtime_package "$target_dir/does-not-exist.tgz" "$target_dir"
+
+  assert_equals 1 "$RUN_EXIT_CODE" "script fails when LOCAL_RUNTIME_PACKAGE points to a non-existent file"
+  assert_file_contains "$target_dir.log" "LOCAL_RUNTIME_PACKAGE file not found" \
+    "missing local runtime package file error is logged"
+  assert_not_exists "$target_dir/.data-ready" \
+    "ready signal file is not created on failure"
+  rm -rf "$target_dir" "$target_dir.log"
+}
+
+test_local_runtime_package_with_wrong_structure_fails() {
+  echo "test_local_runtime_package_with_wrong_structure_fails"
+  # A valid .tgz, but without the expected "package/" directory layout, e.g.
+  # built from the wrong working directory.
+  build_dir=$(mktemp -d)
+  mkdir -p "$build_dir/not-package"
+  printf '{"resourceType":"Patient"}\n' >"$build_dir/not-package/Patient-wrong.json"
+  local_tgz="$build_dir/wrong-structure.tgz"
+  (cd "$build_dir" && tar -czf "$local_tgz" not-package)
+
+  target_dir=$(mktemp -d)
+  run_init_script_with_local_runtime_package "$local_tgz" "$target_dir"
+
+  assert_equals 1 "$RUN_EXIT_CODE" \
+    "script fails when the local runtime package has no package/ directory"
+  assert_file_contains "$target_dir.log" "Expected package directory not found" \
+    "wrong package structure error is logged"
+  assert_not_exists "$target_dir/.data-ready" \
+    "ready signal file is not created on failure"
+  rm -rf "$target_dir" "$target_dir.log" "$build_dir"
+}
+
 test_entrypoint_rejects_additional_packages_with_multiple_versions() {
   echo "test_entrypoint_rejects_additional_packages_with_multiple_versions"
 
@@ -663,6 +862,7 @@ test_entrypoint_allows_additional_packages_with_single_version() {
 start_fake_registry_with_python
 
 test_simple_package_without_dependencies
+test_sort_step_failure_fails_script_and_removes_data_ready
 test_shared_dependency_is_only_loaded_once
 test_dependency_loading_disabled_skips_recursive_dependencies
 test_dependency_exclusion_skips_selected_dependencies
@@ -678,6 +878,14 @@ test_additional_package_already_in_main_tree_is_not_loaded_again
 test_additional_package_conflicting_version_fails
 test_invalid_additional_package_format_fails
 test_multiple_additional_package_env_vars_fail
+test_local_runtime_package_is_loaded_without_registry_download
+test_local_runtime_package_dependencies_are_ignored
+test_local_runtime_package_combined_with_package_name_fails
+test_local_runtime_package_combined_with_package_version_fails
+test_local_runtime_package_combined_with_package_versions_fails
+test_local_runtime_package_combined_with_additional_packages_fails
+test_local_runtime_package_missing_file_fails
+test_local_runtime_package_with_wrong_structure_fails
 test_entrypoint_rejects_additional_packages_with_multiple_versions
 test_entrypoint_allows_multiple_versions_without_additional_packages
 test_entrypoint_allows_additional_packages_with_single_version
