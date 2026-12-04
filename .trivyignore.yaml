@@ -9,6 +9,15 @@ vulnerabilities:
     statement: Not Affected. Don't use PKCS#11.
   - id: CVE-2026-45447
     statement: Not Affected. Don't use PKCS#7 or SMIME.
+  - id: CVE-2026-124709
+    expired_at: 2027-01-01
+    statement: no upstream fix available yet
+  - id: CVE-2026-140044
+    expired_at: 2027-01-01
+    statement: no upstream fix available yet
+  - id: CVE-2026-107494
+    expired_at: 2027-01-01
+    statement: no upstream fix available yet
 
 misconfigurations:
   - id: KSV011

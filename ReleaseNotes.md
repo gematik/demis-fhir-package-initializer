@@ -2,6 +2,9 @@
 
 # Release notes FHIR Package Initializer
 
+## Release 1.4.1
+- set default PACKAGE_VERSIONS in LOCAL_RUNTIME_PACKAGE
+
 ## Release 1.4.0
 - added support for using a local `.tgz` archive as root package via `LOCAL_RUNTIME_PACKAGE`, bypassing the registry download
 

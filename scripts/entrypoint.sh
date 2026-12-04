@@ -89,6 +89,10 @@ elif [ -n "$LOCAL_RUNTIME_PACKAGE" ]; then
     exit 1
   fi
   log info "Finished initializing local runtime package."
+  # TODO: Remove once the Validation Service no longer requires PACKAGE_VERSIONS (see ticket DEMIS-7296).
+  # The Validation Service still reads its profiles from FHIR_PROFILES_BASEPATH/<PACKAGE_VERSIONS>/Fhir and fails
+  # to start without it, so a placeholder version name is exported after the initialization.
+  export PACKAGE_VERSIONS="runtime"
 else
   log warn "Skipping FHIR package initialization. Parameter PACKAGE_NAME/LOCAL_RUNTIME_PACKAGE missing."
 fi
