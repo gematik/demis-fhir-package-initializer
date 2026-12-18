@@ -2,6 +2,9 @@
 
 # Release notes FHIR Package Initializer
 
+## Release 2.0.0
+- multiplatform support added
+
 ## Release 1.4.1
 - set default PACKAGE_VERSIONS in LOCAL_RUNTIME_PACKAGE
 
