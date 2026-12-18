@@ -33,6 +33,14 @@ A lightweight, containerized utility designed to download and provision FHIR pac
 application startup. This tool is specifically engineered for use as a Kubernetes initContainer or sidecar, enabling
 seamless pre-deployment of FHIR implementation guides, profiles, and resources.
 
+### Quality Gate
+[![Quality Gate Status](https://sonar.prod.ccs.gematik.solutions/api/project_badges/measure?project=de.gematik.demis%3Afhir-package-initializer&metric=alert_status&token=sqb_fa1086911ac3c5d914b5c8ca284d6974a2d72cc5)](https://sonar.prod.ccs.gematik.solutions/dashboard?id=de.gematik.demis%3Afhir-package-initializer)
+[![Vulnerabilities](https://sonar.prod.ccs.gematik.solutions/api/project_badges/measure?project=de.gematik.demis%3Afhir-package-initializer&metric=vulnerabilities&token=sqb_fa1086911ac3c5d914b5c8ca284d6974a2d72cc5)](https://sonar.prod.ccs.gematik.solutions/dashboard?id=de.gematik.demis%3Afhir-package-initializer)
+[![Bugs](https://sonar.prod.ccs.gematik.solutions/api/project_badges/measure?project=de.gematik.demis%3Afhir-package-initializer&metric=bugs&token=sqb_fa1086911ac3c5d914b5c8ca284d6974a2d72cc5)](https://sonar.prod.ccs.gematik.solutions/dashboard?id=de.gematik.demis%3Afhir-package-initializer)
+[![Code Smells](https://sonar.prod.ccs.gematik.solutions/api/project_badges/measure?project=de.gematik.demis%3Afhir-package-initializer&metric=code_smells&token=sqb_fa1086911ac3c5d914b5c8ca284d6974a2d72cc5)](https://sonar.prod.ccs.gematik.solutions/dashboard?id=de.gematik.demis%3Afhir-package-initializer)
+[![Lines of Code](https://sonar.prod.ccs.gematik.solutions/api/project_badges/measure?project=de.gematik.demis%3Afhir-package-initializer&metric=ncloc&token=sqb_fa1086911ac3c5d914b5c8ca284d6974a2d72cc5)](https://sonar.prod.ccs.gematik.solutions/dashboard?id=de.gematik.demis%3Afhir-package-initializer)
+[![Coverage](https://sonar.prod.ccs.gematik.solutions/api/project_badges/measure?project=de.gematik.demis%3Afhir-package-initializer&metric=coverage&token=sqb_fa1086911ac3c5d914b5c8ca284d6974a2d72cc5)](https://sonar.prod.ccs.gematik.solutions/dashboard?id=de.gematik.demis%3Afhir-package-initializer)
+
 ### Release Notes
 
 See [ReleaseNotes.md](./ReleaseNotes.md) for all information regarding the (newest) releases.
